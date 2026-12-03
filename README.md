@@ -1,5 +1,9 @@
 # job-copilot-mcp
 
+![CI](https://github.com/MLwithDyy/job-copilot-mcp/actions/workflows/ci.yml/badge.svg)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+
 Local-first **Model Context Protocol (MCP) Server** and **Human-in-the-Loop (HITL) Job Application Copilot** for automating job discovery, semantic ranking, and tailored application drafting across Indonesian job portals (JobStreet & Glints).
 
 Designed with a **zero-API-cost, hardware-aware architecture** that combines CPU semantic filtering with a rate-limit-resilient LLM cascade router (Cloud Free-Tier APIs with automatic fallback to quantized local models on 4GB VRAM GPUs).
@@ -10,7 +14,7 @@ Designed with a **zero-API-cost, hardware-aware architecture** that combines CPU
 
 ```mermaid
 flowchart TD
-    A[Playwright Persistent Session] -->|Scrape JobStreet & Glints| B[(SQLite + SHA-256 Dedup)]
+    A[Playwright Persistent Session] -->|Scrape & Regex Filter| B[(SQLite + SHA-256 Dedup)]
     B -->|Filter NEW Jobs| C[CPU Semantic Ranker<br/>multilingual-e5-small]
     C -->|Top-K Relevant Jobs| D[Pydantic AI Cascade Router]
     D -->|Primary| E[Gemini / Groq Free Tier]
@@ -25,9 +29,10 @@ flowchart TD
 
 ## Key Engineering Highlights
 
-* **Zero-Token Funnel Filtering:** Eliminates duplicate postings via deterministic `SHA-256` content hashing (`company | title | description[:500]`) and scores all new listings locally on CPU using `intfloat/multilingual-e5-small` before invoking any LLM.
+* **Zero-Token Funnel & Role Filtering:** Eliminates duplicate postings via deterministic `SHA-256` content hashing (`company | title | description[:500]`), filters out senior/managerial roles via regex rules in `selectors.py`, and scores entry/mid-level listings locally on CPU using `intfloat/multilingual-e5-small` before invoking any LLM.
 * **Anti-Hallucination Grounding:** Enforces strict structured outputs (`ApplicationKit` via **Pydantic AI**) anchored exclusively to verified candidate facts in `data/profile_facts.json`—preventing fabricated metrics, degrees, or work experience.
 * **Rate-Limit Resilient Cascade Router:** Prioritizes fast cloud free-tier models (Gemini / Groq) and seamlessly falls back to a quantized local `qwen2.5:3b` model via **Ollama** (`http://localhost:11434/v1`) when encountering `429 Too Many Requests` or offline conditions.
+* **Decoupled DOM Selectors:** Centralizes portal CSS/XPath locators in `src/browser/selectors.py` for rapid maintenance against portal UI changes.
 * **Human-in-the-Loop (HITL) Browser Safety:** Uses Chromium persistent browser profiles (`launch_persistent_context`) to preserve authenticated sessions without repeated login/CAPTCHA friction, auto-fills cover letters, and intentionally pauses before employer knockout questions and final submission.
 
 ---
@@ -42,8 +47,12 @@ flowchart TD
 
 ```text
 job-copilot-mcp/
+├── .github/
+│   └── workflows/
+│       └── ci.yml                 # Matrix CI testing across Python 3.11–3.13
 ├── pyproject.toml                 # Dependencies (uv) and pytest configuration
 ├── README.md                      # Architecture and setup documentation
+├── LICENSE                        # MIT License
 ├── assets/
 │   └── dashboard.png              # Streamlit application tracker preview
 ├── data/
@@ -53,6 +62,7 @@ job-copilot-mcp/
 │   ├── dashboard.py               # Streamlit pipeline tracker & draft inspector
 │   ├── browser/
 │   │   ├── session.py             # Persistent Playwright browser context
+│   │   ├── selectors.py           # Centralized DOM locators & negative title filters
 │   │   ├── scraper.py             # JobStreet & Glints job extractor
 │   │   └── prefill.py             # HITL cover letter auto-filler
 │   ├── intelligence/
@@ -61,7 +71,8 @@ job-copilot-mcp/
 │   └── storage/
 │       └── db.py                  # SQLite schema and SHA-256 deduplication
 └── tests/
-    └── test_pipeline.py           # Unit tests for hashing, DB deduplication, and schemas
+    ├── test_pipeline.py           # Unit tests for hashing, DB deduplication, and schemas
+    └── test_mcp_and_security.py   # MCP stdio handshake & gitignore privacy guard tests
 ```
 
 ---
@@ -79,12 +90,12 @@ uv venv
 # Windows PowerShell:
 .\.venv\Scripts\Activate.ps1
 
-uv sync
+uv sync --locked
 uv run playwright install chromium
 ```
 
 ### 2. Configure Profile Ground Truth & Environment
-1. Copy the profile template and fill in your verified CV facts:
+1. Copy the profile template and fill in your verified CV facts (including `target_roles` used automatically by the scraper):
    ```bash
    cp data/profile_facts.example.json data/profile_facts.json
    ```
@@ -111,7 +122,7 @@ uv run python -m src.browser.session login
 
 ### Step 2: Run the Discovery & Drafting Pipeline
 ```bash
-# 1. Scrape latest openings into SQLite
+# 1. Scrape latest postings based on target_roles in profile_facts.json
 uv run python -m src.browser.scraper
 
 # 2. Score all NEW jobs locally on CPU
@@ -141,7 +152,7 @@ Add the following entry to your MCP client configuration (VS Code GitHub Copilot
       "command": "uv",
       "args": [
         "--directory",
-        "D:\\Project\\job-copilot-mcp",
+        "/path/to/job-copilot-mcp",
         "run",
         "python",
         "-m",
@@ -169,3 +180,17 @@ Add the following entry to your MCP client configuration (VS Code GitHub Copilot
 ```bash
 uv run pytest -v
 ```
+
+---
+
+## Responsible Automation & Privacy
+
+* **Human-in-the-Loop Enforcement:** Never performs unattended mass submissions; every application requires explicit human review of employer screening questions and final submission.
+* **Conservative Rate Limiting:** Uses randomized human-like navigation delays and local deduplication to minimize portal requests.
+* **Local-First Data Isolation:** Browser sessions (`data/browser_profile/`), SQLite records (`data/jobs.db`), API keys (`.env`), and personal CV facts (`data/profile_facts.json`) remain strictly local and excluded from version control.
+
+---
+
+## License
+
+MIT License — Copyright (c) 2026 Mahdy Firmansyah.
