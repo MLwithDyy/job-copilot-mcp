@@ -42,7 +42,16 @@ def get_available_models() -> list[tuple[str, object]]:
     if os.getenv("GROQ_API_KEY"):
         models.append(("groq:qwen/qwen3.8-27b", "groq:qwen/qwen3.8-27b"))
 
-    # Selalu tambahkan Ollama lokal sebagai fallback terakhir tanpa rate-limit
+    if kira_key := os.getenv("KIRA_API_KEY"):
+        kira_model = OpenAIChatModel(
+            model_name="deepseek-v4.1-flash-1017-free",
+            provider=OpenAIProvider(
+                base_url="https://kiraai.vn/api/v1",
+                api_key=kira_key,
+            ),
+        )
+        models.append(("Kira AI (deepseek-v4.1-flash-1017-free)", kira_model))
+
     ollama_model = OpenAIChatModel(
         model_name="qwen2.5:3b",
         provider=OpenAIProvider(base_url="http://localhost:11434/v1"),
@@ -61,7 +70,10 @@ ATURAN KETAT:
 """
 
 
-async def generate_kit_with_fallback(profile_json: str, job: dict) -> ApplicationKit:
+async def generate_kit_with_fallback(
+    profile_json: str, job: dict, skipped_models: set[str] | None = None
+) -> ApplicationKit:
+    skipped_models = skipped_models if skipped_models is not None else set()
     prompt = (
         f"PROFIL KANDIDAT (GROUND TRUTH):\n{profile_json}\n\n"
         f"TARGET LOWONGAN:\n"
@@ -73,13 +85,22 @@ async def generate_kit_with_fallback(profile_json: str, job: dict) -> Applicatio
 
     last_err = None
     for provider_name, model in get_available_models():
+        if provider_name in skipped_models:
+            continue
+
         try:
             print(f"  -> Mencoba {provider_name} untuk [{job['id']}] {job['title']}...")
             agent = Agent(model, output_type=ApplicationKit, system_prompt=SYSTEM_PROMPT)
-            result = await agent.run(prompt)
+            result = await asyncio.wait_for(agent.run(prompt), timeout=25.0)
             return result.output
+        except TimeoutError as e:
+            print(f"  [!] {provider_name} timeout (>25s), lanjut fallback...")
+            skipped_models.add(provider_name)
+            last_err = e
         except Exception as e:
             print(f"  [!] {provider_name} gagal ({type(e).__name__}): {e}")
+            if "503" in str(e) or "429" in str(e):
+                skipped_models.add(provider_name)
             last_err = e
 
     raise RuntimeError(f"Semua provider LLM gagal: {last_err}")
@@ -102,11 +123,12 @@ async def prepare_top_jobs(top_k: int = 5) -> None:
 
     if not jobs:
         print("[Agent] Tidak ada lowongan berstatus RANKED. Jalankan ranker.py terlebih dahulu.")
-        return
+        return    
 
+    skipped_models: set[str] = set()
     for row in jobs:
         job = dict(row)
-        kit = await generate_kit_with_fallback(profile_json, job)
+        kit = await generate_kit_with_fallback(profile_json, job, skipped_models)
         now = datetime.now(timezone.utc).isoformat()
 
         with get_connection() as conn:
