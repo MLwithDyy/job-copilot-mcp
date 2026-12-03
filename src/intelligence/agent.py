@@ -1,0 +1,135 @@
+import asyncio
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from pydantic import BaseModel, Field
+from pydantic_ai import Agent
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.openai import OpenAIProvider
+from dotenv import load_dotenv
+
+from src.storage.db import get_connection
+
+PROFILE_PATH = Path("data/profile_facts.json")
+
+
+class ApplicationKit(BaseModel):
+    match_reasoning: str = Field(
+        description="Analisis singkat 2-3 kalimat kenapa profil kandidat cocok dengan lowongan ini."
+    )
+    key_requirements: list[str] = Field(
+        description="3-5 kualifikasi teknis utama yang diminta lowongan."
+    )
+    cover_letter: str = Field(
+        description="Cover letter singkat (120-180 kata), profesional, sesuai bahasa lowongan (ID/EN), berbasis fakta CV tanpa mengarang."
+    )
+    screening_answers: dict[str, str] = Field(
+        description="Jawaban siap pakai untuk pertanyaan umum seperti ekspektasi gaji, kesediaan relokasi/onsite, dan ringkasan pengalaman Python/AI."
+    )
+
+load_dotenv()
+
+def get_available_models() -> list[tuple[str, object]]:
+    models: list[tuple[str, object]] = []
+    if os.getenv("GEMINI_API_KEY"):
+        models.extend([
+            ("google:gemini-4-hydrogen", "google:gemini-4-hydrogen"),
+            ("google:gemini-3.8-flash", "google:gemini-3.8-flash"),
+            ("google:gemini-3.5-flash-lite", "google:gemini-3.5-flash-lite"),
+            ("google:gemini-3.1-flash-lite", "google:gemini-3.1-flash-lite"),
+        ])
+    if os.getenv("GROQ_API_KEY"):
+        models.append(("groq:qwen/qwen3.8-27b", "groq:qwen/qwen3.8-27b"))
+
+    # Selalu tambahkan Ollama lokal sebagai fallback terakhir tanpa rate-limit
+    ollama_model = OpenAIChatModel(
+        model_name="qwen2.5:3b",
+        provider=OpenAIProvider(base_url="http://localhost:11434/v1"),
+    )
+    models.append(("Ollama Local (qwen2.5:3b)", ollama_model))
+    return models
+
+
+SYSTEM_PROMPT = """
+Kamu adalah Career Copilot teknis untuk kandidat AI/ML Engineer.
+Tugasmu menyusun draf lamaran berbasis fakta terverifikasi dari profile_facts.json.
+ATURAN KETAT:
+1. DILARANG mengarang pengalaman kerja, gelar, sertifikasi, atau angka metrik di luar profile_facts.json.
+2. Sesuaikan bahasa cover_letter dengan bahasa yang digunakan pada deskripsi lowongan (Indonesia atau Inggris).
+3. Tonjolkan proyek relevan kandidat (rt-imaging-mcp, RT-QA Agent, MedPhys RAG, Pediatric Pneumonia Classifier, Cohort ML Asah 2025) sesuai kebutuhan lowongan.
+"""
+
+
+async def generate_kit_with_fallback(profile_json: str, job: dict) -> ApplicationKit:
+    prompt = (
+        f"PROFIL KANDIDAT (GROUND TRUTH):\n{profile_json}\n\n"
+        f"TARGET LOWONGAN:\n"
+        f"Posisi: {job['title']}\n"
+        f"Perusahaan: {job['company']}\n"
+        f"Lokasi: {job['location']}\n"
+        f"Deskripsi:\n{job['description'][:4000]}"
+    )
+
+    last_err = None
+    for provider_name, model in get_available_models():
+        try:
+            print(f"  -> Mencoba {provider_name} untuk [{job['id']}] {job['title']}...")
+            agent = Agent(model, output_type=ApplicationKit, system_prompt=SYSTEM_PROMPT)
+            result = await agent.run(prompt)
+            return result.output
+        except Exception as e:
+            print(f"  [!] {provider_name} gagal ({type(e).__name__}): {e}")
+            last_err = e
+
+    raise RuntimeError(f"Semua provider LLM gagal: {last_err}")
+
+
+async def prepare_top_jobs(top_k: int = 5) -> None:
+    profile_json = PROFILE_PATH.read_text(encoding="utf-8")
+
+    with get_connection() as conn:
+        jobs = conn.execute(
+            """
+            SELECT id, title, company, location, description, semantic_score
+            FROM jobs
+            WHERE status = 'RANKED'
+            ORDER BY semantic_score DESC
+            LIMIT ?
+            """,
+            (top_k,),
+        ).fetchall()
+
+    if not jobs:
+        print("[Agent] Tidak ada lowongan berstatus RANKED. Jalankan ranker.py terlebih dahulu.")
+        return
+
+    for row in jobs:
+        job = dict(row)
+        kit = await generate_kit_with_fallback(profile_json, job)
+        now = datetime.now(timezone.utc).isoformat()
+
+        with get_connection() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET llm_summary = ?,
+                    cover_letter = ?,
+                    screening_qa = ?,
+                    status = 'PREPARED',
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    f"{kit.match_reasoning}\nRequirements: {', '.join(kit.key_requirements)}",
+                    kit.cover_letter,
+                    json.dumps(kit.screening_answers, ensure_ascii=False, indent=2),
+                    now,
+                    job["id"],
+                ),
+            )
+        print(f"  [OK] Job ID {job['id']} ({job['title']}) siap dilamar (status=PREPARED).")
+
+
+if __name__ == "__main__":
+    asyncio.run(prepare_top_jobs(top_k=3))

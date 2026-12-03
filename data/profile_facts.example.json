@@ -1,0 +1,50 @@
+{
+    "personal": {
+        "full_name": "Nama Lengkap Anda",
+        "location": "Jakarta, Indonesia",
+        "phone": "081234567890",
+        "email": "kandidat@example.com",
+        "linkedin": "https://www.linkedin.com/in/username",
+        "github": "https://github.com/username",
+        "willing_to_relocate": true,
+        "work_mode_preference": [
+            "Remote",
+            "Hybrid",
+            "Onsite"
+        ]
+    },
+    "education": {
+        "degree": "S1 Ilmu Komputer / Teknik Informatika",
+        "university": "Nama Universitas",
+        "period": "Agu 2022 - Nov 2026",
+        "gpa": "3.50/4.00",
+        "graduated": true
+    },
+    "target_roles": [
+        "AI Engineer",
+        "Machine Learning Engineer",
+        "LLM / Agentic AI Engineer",
+        "Data Scientist"
+    ],
+    "core_skills": [
+        "Python",
+        "PyTorch",
+        "FastAPI",
+        "SQL",
+        "Pydantic AI",
+        "RAG",
+        "Docker",
+        "Git"
+    ],
+    "key_highlights": [
+        "Membangun sistem Retrieval-Augmented Generation (RAG) berbasis hybrid search dan evaluasi faithfulness.",
+        "Mengembangkan agen AI terstruktur menggunakan Pydantic AI dan Model Context Protocol (MCP).",
+        "Berpengalaman dalam deployment model machine learning ke REST API menggunakan FastAPI dan ONNX."
+    ],
+    "screening_defaults": {
+        "years_of_experience_fulltime": 0,
+        "years_of_python_ml_experience": 1,
+        "notice_period": "Immediate / Siap bergabung segera",
+        "expected_salary_idr": "Negosiasi sesuai standar industri"
+    }
+}
