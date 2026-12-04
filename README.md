@@ -6,7 +6,7 @@
 
 Local-first **Model Context Protocol (MCP) Server** and **Human-in-the-Loop (HITL) Job Application Copilot** for automating job discovery, semantic ranking, and tailored application drafting across Indonesian job portals (JobStreet & Glints).
 
-Designed with a **zero-API-cost, hardware-aware architecture** that combines CPU semantic filtering with a rate-limit-resilient LLM cascade router (Cloud Free-Tier APIs with automatic fallback to quantized local models on 4GB VRAM GPUs).
+Designed with a **zero-API-cost, hardware-aware architecture** that combines local CPU semantic filtering with a timeout-bounded LLM cascade router (Cloud Free-Tier APIs with automatic fallback to quantized local models on 4GB VRAM GPUs).
 
 ---
 
@@ -17,10 +17,10 @@ flowchart TD
     A[Playwright Persistent Session] -->|Scrape & Regex Filter| B[(SQLite + SHA-256 Dedup)]
     B -->|Filter NEW Jobs| C[CPU Semantic Ranker<br/>multilingual-e5-small]
     C -->|Top-K Relevant Jobs| D[Pydantic AI Cascade Router]
-    D -->|Primary| E[Gemini / Groq Free Tier]
-    D -->|Fallback on 429 / Offline| F[Local Ollama qwen2.5:3b<br/>4GB VRAM]
+    D -->|Primary| E[Cloud Free-Tier LLMs]
+    D -->|Fallback on 503 / 429 / >25s| F[Local Ollama qwen2.5:3b<br/>4GB VRAM]
     E & F -->|Structured ApplicationKit| B
-    B -->|Expose 6 MCP Tools| G[FastMCP Server]
+    B -->|Expose 6 Bounded MCP Tools| G[FastMCP Server]
     B -->|Visual Pipeline Tracker| H[Streamlit Dashboard]
     G -->|HITL Form Prefill| A
 ```
@@ -29,11 +29,24 @@ flowchart TD
 
 ## Key Engineering Highlights
 
-* **Zero-Token Funnel & Role Filtering:** Eliminates duplicate postings via deterministic `SHA-256` content hashing (`company | title | description[:500]`), filters out senior/managerial roles via regex rules in `selectors.py`, and scores entry/mid-level listings locally on CPU using `intfloat/multilingual-e5-small` before invoking any LLM.
-* **Anti-Hallucination Grounding:** Enforces strict structured outputs (`ApplicationKit` via **Pydantic AI**) anchored exclusively to verified candidate facts in `data/profile_facts.json`—preventing fabricated metrics, degrees, or work experience.
-* **Rate-Limit Resilient Cascade Router:** Prioritizes fast cloud free-tier models (Gemini / Groq) and seamlessly falls back to a quantized local `qwen2.5:3b` model via **Ollama** (`http://localhost:11434/v1`) when encountering `429 Too Many Requests` or offline conditions.
+* **Pre-LLM Filtering Funnel:** Eliminates duplicate postings via deterministic `SHA-256` content hashing (`company | title | description[:500]`), excludes senior/managerial roles via regex rules in `src/browser/selectors.py`, and scores entry/mid-level listings locally on CPU using `intfloat/multilingual-e5-small` before invoking any generative model.
+* **Fact-Constrained Prompting & Schema Validation:** Enforces strict structured outputs (`ApplicationKit` via **Pydantic AI**) anchored to verified candidate facts in `data/profile_facts.json`, while wrapping untrusted external job descriptions inside `<job_description>` tags to resist prompt injection.
+* **Timeout-Bounded Cascade Router:** Caps each provider request at 25 seconds, skips unavailable endpoints (`503`/`429`) for the remainder of a batch run, and falls back to a quantized local `qwen2.5:3b` model via **Ollama** (`http://localhost:11434/v1`).
 * **Decoupled DOM Selectors:** Centralizes portal CSS/XPath locators in `src/browser/selectors.py` for rapid maintenance against portal UI changes.
 * **Human-in-the-Loop (HITL) Browser Safety:** Uses Chromium persistent browser profiles (`launch_persistent_context`) to preserve authenticated sessions without repeated login/CAPTCHA friction, auto-fills cover letters, and intentionally pauses before employer knockout questions and final submission.
+
+---
+
+## Measured Benchmarks & Evaluation
+
+Measured locally on **AMD Ryzen 5 5600H (CPU), 16 GB RAM, NVIDIA RTX 3050 (4 GB VRAM)** across 104 deduplicated postings stored in SQLite (`11 PREPARED`, `64 RANKED`, `29 NEW`):
+
+| Component / Test Suite | Workload | Measured Result |
+| :--- | :--- | :--- |
+| **CPU Semantic Ranker** (`multilingual-e5-small`) | Cold model load + cosine scoring on 29 `NEW` jobs | **30.54 s** total (~1.05 s/job incl. startup) |
+| **Grounding & Injection Eval** (`tests/eval_grounding.py`) | 5 structured cases (ID/EN roles, missing-skill honesty, prompt injection & system prompt exfiltration) | **5 / 5 passed (100%)** in 76.78 s (incl. 3 upstream `503`/25s timeout fallbacks) |
+| **Unit & MCP Handshake Suite** (`pytest`) | SHA-256 dedup, SQLite upsert, schema validation, `.gitignore` guard, and MCP `stdio` tool registration | **5 / 5 passed** in 16.49 s |
+| **API Cost** | Scraping, deduplication, semantic ranking, and free-tier / local fallback drafting | **$0.00** |
 
 ---
 
@@ -51,14 +64,14 @@ job-copilot-mcp/
 │   └── workflows/
 │       └── ci.yml                 # Matrix CI testing across Python 3.11–3.13
 ├── pyproject.toml                 # Dependencies (uv) and pytest configuration
-├── README.md                      # Architecture and setup documentation
+├── README.md                      # Architecture, benchmarks, and setup documentation
 ├── LICENSE                        # MIT License
 ├── assets/
 │   └── dashboard.png              # Streamlit application tracker preview
 ├── data/
-│   └── profile_facts.example.json # Ground-truth candidate profile template
+│   └── profile_facts.example.json # Public candidate profile template
 ├── src/
-│   ├── server.py                  # FastMCP Server exposing 6 pipeline tools
+│   ├── server.py                  # FastMCP Server exposing 6 bounded pipeline tools
 │   ├── dashboard.py               # Streamlit pipeline tracker & draft inspector
 │   ├── browser/
 │   │   ├── session.py             # Persistent Playwright browser context
@@ -67,10 +80,11 @@ job-copilot-mcp/
 │   │   └── prefill.py             # HITL cover letter auto-filler
 │   ├── intelligence/
 │   │   ├── ranker.py              # Local CPU cosine-similarity ranker
-│   │   └── agent.py               # Pydantic AI structured drafting & fallback router
+│   │   └── agent.py               # Pydantic AI structured drafting & timeout cascade router
 │   └── storage/
 │       └── db.py                  # SQLite schema and SHA-256 deduplication
 └── tests/
+    ├── eval_grounding.py          # Fact-grounding & prompt-injection evaluation script
     ├── test_pipeline.py           # Unit tests for hashing, DB deduplication, and schemas
     └── test_mcp_and_security.py   # MCP stdio handshake & gitignore privacy guard tests
 ```
@@ -166,27 +180,39 @@ Add the following entry to your MCP client configuration (VS Code GitHub Copilot
 #### Exposed MCP Tools
 | Tool | Description |
 | :--- | :--- |
-| `scrape_jobs` | Scrapes JobStreet & Glints postings by keyword into local SQLite. |
+| `scrape_jobs` | Scrapes JobStreet & Glints postings by keyword into local SQLite (capped at 25/source). |
 | `rank_jobs` | Computes CPU semantic similarity scores for all `NEW` listings. |
-| `generate_application_kits` | Runs the Pydantic AI cascade router to draft cover letters & screening answers. |
-| `list_jobs` | Lists stored jobs filtered by pipeline status (`NEW`, `RANKED`, `PREPARED`, `APPLIED`). |
+| `generate_application_kits` | Runs the Pydantic AI cascade router to draft cover letters & screening answers (capped at top 10). |
+| `list_jobs` | Lists stored jobs filtered by pipeline status (`NEW`, `RANKED`, `PREPARED`, `APPLIED`, `SKIPPED`). |
 | `get_job_kit` | Retrieves full job details, match reasoning, cover letter, and screening Q&A. |
 | `update_job_status` | Updates the tracking status of a job posting. |
 
 ---
 
-## Testing
+## Testing & Evaluation
 
 ```bash
+# Run unit tests & MCP stdio handshake verification
 uv run pytest -v
+
+# Run fact-grounding & prompt-injection evaluation suite
+uv run python -m tests.eval_grounding
 ```
+
+---
+
+## Limitations & Failure Modes
+
+* **Portal DOM Sensitivity:** JobStreet and Glints periodically update front-end attributes; if extraction yields zero cards despite visible listings, locators in `src/browser/selectors.py` require updating.
+* **Small Local Model Variance:** When all cloud providers are unavailable and the router falls back to `qwen2.5:3b`, occasional Indonesian/English code-switching or stricter schema retries may occur compared to larger cloud models.
+* **Manual Screening Questions:** Employer-specific knockout questions (e.g., radio buttons, custom dropdowns, or numeric salary inputs) are intentionally left for manual completion during the HITL checkpoint.
 
 ---
 
 ## Responsible Automation & Privacy
 
 * **Human-in-the-Loop Enforcement:** Never performs unattended mass submissions; every application requires explicit human review of employer screening questions and final submission.
-* **Conservative Rate Limiting:** Uses randomized human-like navigation delays and local deduplication to minimize portal requests.
+* **Conservative Rate Limiting:** Uses randomized human-like navigation delays, bounded MCP tool parameters, and local deduplication to minimize portal requests.
 * **Local-First Data Isolation:** Browser sessions (`data/browser_profile/`), SQLite records (`data/jobs.db`), API keys (`.env`), and personal CV facts (`data/profile_facts.json`) remain strictly local and excluded from version control.
 
 ---

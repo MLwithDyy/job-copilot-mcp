@@ -1,8 +1,8 @@
 import asyncio
-import json
 from datetime import datetime, timezone
 from playwright.async_api import async_playwright
 
+from src.browser.selectors import JOBSTREET
 from src.browser.session import get_browser_context
 from src.storage.db import get_connection
 
@@ -27,10 +27,7 @@ async def open_and_prefill_job(job_id: int) -> str:
         await page.goto(job["url"], wait_until="domcontentloaded")
         await asyncio.sleep(2.5)
 
-        # Coba klik tombol Lamar / Apply awal (bukan tombol Submit akhir)
-        apply_btn = page.locator(
-            "a[data-automation='job-detail-apply'], button:has-text('Lamar'), button:has-text('Apply')"
-        ).first
+        apply_btn = page.locator(JOBSTREET["apply_btn"]).first
         if await apply_btn.count() > 0:
             try:
                 await apply_btn.click()
@@ -38,10 +35,7 @@ async def open_and_prefill_job(job_id: int) -> str:
             except Exception:
                 pass
 
-        # Klik opsi "Tulis surat lamaran" / "Write a cover letter" di JobStreet jika ada
-        write_cl_option = page.locator(
-            "label:has-text('Tulis surat lamaran'), label:has-text('Write a cover letter')"
-        ).first
+        write_cl_option = page.locator(JOBSTREET["write_cl_label"]).first
         if await write_cl_option.count() > 0:
             try:
                 await write_cl_option.click()
@@ -49,7 +43,6 @@ async def open_and_prefill_job(job_id: int) -> str:
             except Exception:
                 pass
 
-        # Isi textarea cover letter yang sudah muncul
         cover_letter = job.get("cover_letter") or ""
         textareas = page.locator("textarea:visible")
         if cover_letter and await textareas.count() > 0:

@@ -2,7 +2,6 @@ import json
 from datetime import datetime, timezone
 from fastmcp import FastMCP
 
-from src.browser.prefill import open_and_prefill_job
 from src.browser.scraper import run_scrape
 from src.intelligence.agent import prepare_top_jobs
 from src.intelligence.ranker import rank_new_jobs
@@ -13,12 +12,13 @@ mcp = FastMCP("job-copilot-mcp")
 
 @mcp.tool()
 async def scrape_jobs(
-    keywords: list[str] = ["AI Engineer", "Machine Learning Engineer"],
+    keywords: list[str] | None = None,
     max_per_source: int = 10,
 ) -> str:
-    """Mengambil lowongan terbaru dari JobStreet dan Glints ke database SQLite lokal."""
-    await run_scrape(keywords=keywords, max_per_source=max_per_source)
-    return f"Scraping selesai untuk keywords: {keywords}."
+    """Mengambil lowongan terbaru dari JobStreet dan Glints ke database SQLite lokal (maks 25 per sumber)."""
+    safe_max = min(max(1, max_per_source), 25)
+    await run_scrape(keywords=keywords, max_per_source=safe_max)
+    return f"Scraping selesai (max {safe_max}/sumber) untuk keywords: {keywords or 'default dari profil'}."
 
 
 @mcp.tool()
@@ -30,14 +30,21 @@ def rank_jobs() -> str:
 
 @mcp.tool()
 async def generate_application_kits(top_k: int = 3) -> str:
-    """Membuat analisis kecocokan, cover letter, dan jawaban screening untuk top K lowongan."""
-    await prepare_top_jobs(top_k=top_k)
-    return f"Selesai menyiapkan draf lamaran untuk {top_k} lowongan teratas."
+    """Membuat analisis kecocokan, cover letter, dan jawaban screening untuk top K lowongan (maks 10)."""
+    safe_top_k = min(max(1, top_k), 10)
+    await prepare_top_jobs(top_k=safe_top_k)
+    return f"Selesai menyiapkan draf lamaran untuk {safe_top_k} lowongan teratas."
 
 
 @mcp.tool()
 def list_jobs(status: str = "PREPARED", limit: int = 10) -> str:
     """Melihat daftar lowongan berdasarkan status (NEW, RANKED, PREPARED, APPLIED, SKIPPED)."""
+    allowed = {"NEW", "RANKED", "PREPARED", "APPLIED", "SKIPPED"}
+    status_upper = status.upper()
+    if status_upper not in allowed:
+        return f"Status tidak valid. Pilih salah satu: {sorted(allowed)}"
+
+    safe_limit = min(max(1, limit), 50)
     init_db()
     with get_connection() as conn:
         rows = conn.execute(
@@ -48,11 +55,11 @@ def list_jobs(status: str = "PREPARED", limit: int = 10) -> str:
             ORDER BY semantic_score DESC
             LIMIT ?
             """,
-            (status.upper(), limit),
+            (status_upper, safe_limit),
         ).fetchall()
 
     if not rows:
-        return f"Tidak ada lowongan dengan status {status}."
+        return f"Tidak ada lowongan dengan status {status_upper}."
     return json.dumps([dict(r) for r in rows], ensure_ascii=False, indent=2)
 
 
@@ -68,18 +75,20 @@ def get_job_kit(job_id: int) -> str:
 
 @mcp.tool()
 def update_job_status(job_id: int, status: str) -> str:
-    """Mengubah status lowongan (APPLIED, SKIPPED, PREPARED)."""
+    """Mengubah status lowongan (NEW, RANKED, PREPARED, APPLIED, SKIPPED)."""
     allowed = {"NEW", "RANKED", "PREPARED", "APPLIED", "SKIPPED"}
     status_upper = status.upper()
     if status_upper not in allowed:
-        return f"Status tidak valid. Pilih salah satu: {allowed}"
+        return f"Status tidak valid. Pilih salah satu: {sorted(allowed)}"
 
     now = datetime.now(timezone.utc).isoformat()
     with get_connection() as conn:
-        conn.execute(
+        cursor = conn.execute(
             "UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?",
             (status_upper, now, job_id),
         )
+        if cursor.rowcount == 0:
+            return f"Job ID {job_id} tidak ditemukan."
     return f"Status Job ID {job_id} diperbarui menjadi {status_upper}."
 
 

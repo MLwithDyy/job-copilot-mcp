@@ -6,11 +6,22 @@ from sentence_transformers import SentenceTransformer, util
 from src.storage.db import get_connection
 
 PROFILE_PATH = Path("data/profile_facts.json")
+EXAMPLE_PROFILE_PATH = Path("data/profile_facts.example.json")
 MODEL_NAME = "intfloat/multilingual-e5-small"
+_CACHED_MODEL: SentenceTransformer | None = None
+
+
+def get_encoder() -> SentenceTransformer:
+    global _CACHED_MODEL
+    if _CACHED_MODEL is None:
+        print(f"[Ranker] Memuat {MODEL_NAME} di CPU...")
+        _CACHED_MODEL = SentenceTransformer(MODEL_NAME, device="cpu")
+    return _CACHED_MODEL
 
 
 def build_profile_query() -> str:
-    data = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+    path = PROFILE_PATH if PROFILE_PATH.exists() else EXAMPLE_PROFILE_PATH
+    data = json.loads(path.read_text(encoding="utf-8"))
     roles = ", ".join(data["target_roles"])
     skills = ", ".join(data["core_skills"])
     highlights = " ".join(data["key_highlights"])
@@ -31,12 +42,10 @@ def rank_new_jobs() -> int:
         print("[Ranker] Tidak ada lowongan berstatus NEW.")
         return 0
 
-    print(f"[Ranker] Memuat {MODEL_NAME} di CPU untuk menilai {len(rows)} lowongan...")
-    model = SentenceTransformer(MODEL_NAME, device="cpu")
-
+    model = get_encoder()
     query_emb = model.encode(build_profile_query(), normalize_embeddings=True)
     passages = [
-        f"passage: {r['title']} at {r['company']}. {r['description'][:2500]}"
+        f"passage: {r['title']} at {r['company']}. {(r['description'] or '')[:2500]}"
         for r in rows
     ]
     doc_embs = model.encode(passages, normalize_embeddings=True, batch_size=16)
@@ -57,25 +66,3 @@ def rank_new_jobs() -> int:
 
     print(f"[Ranker] Selesai menilai {len(rows)} lowongan.")
     return len(rows)
-
-
-def show_top_jobs(limit: int = 10) -> None:
-    with get_connection() as conn:
-        top = conn.execute(
-            """
-            SELECT id, semantic_score, platform, title, company, status
-            FROM jobs
-            ORDER BY semantic_score DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
-
-    print(f"\n=== TOP {limit} LOWONGAN PALING RELEVAN ===")
-    for r in top:
-        print(f"[{r['id']}] Score: {r['semantic_score']:.4f} | ({r['platform']}) {r['title']} — {r['company']} [{r['status']}]")
-
-
-if __name__ == "__main__":
-    rank_new_jobs()
-    show_top_jobs(10)
