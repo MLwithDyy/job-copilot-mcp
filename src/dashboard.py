@@ -52,6 +52,10 @@ st.dataframe(
     hide_index=True,
 )
 
+if filtered.empty:
+    st.info("Tidak ada lowongan untuk filter status yang dipilih.")
+    st.stop()
+
 # Inspector Detail Lowongan
 st.divider()
 selected_id = st.selectbox(

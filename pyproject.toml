@@ -5,7 +5,6 @@ description = "Local-first MCP Server and Human-in-the-Loop Job Application Copi
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "aiosqlite",
     "fastmcp",
     "google-genai",
     "groq",

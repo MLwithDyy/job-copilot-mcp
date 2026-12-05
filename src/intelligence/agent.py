@@ -57,7 +57,7 @@ def get_available_models() -> list[tuple[str, object]]:
 
     ollama_model = OpenAIChatModel(
         model_name="qwen2.5:3b",
-        provider=OpenAIProvider(base_url="http://localhost:11434/v1"),
+        provider=OpenAIProvider(base_url="http://localhost:11434/v1", api_key="ollama"),
     )
     models.append(("Ollama Local (qwen2.5:3b)", ollama_model))
     return models

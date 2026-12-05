@@ -41,3 +41,10 @@ def test_application_kit_schema():
         screening_answers={"expected_salary": "Negosiasi"},
     )
     assert len(kit.key_requirements) == 3
+
+def test_ollama_fallback_without_openai_key(monkeypatch):
+    from src.intelligence.agent import get_available_models
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    models = dict(get_available_models())
+    assert "Ollama Local (qwen2.5:3b)" in models
