@@ -66,3 +66,7 @@ def rank_new_jobs() -> int:
 
     print(f"[Ranker] Selesai menilai {len(rows)} lowongan.")
     return len(rows)
+
+
+if __name__ == "__main__":
+    rank_new_jobs()
