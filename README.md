@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-Local-first **Model Context Protocol (MCP) Server** and **Human-in-the-Loop (HITL) Job Application Copilot** for automating job discovery, semantic ranking, and tailored application drafting across Indonesian job portals (JobStreet & Glints).
+Local-first **Model Context Protocol (MCP) Server** and **Human-in-the-Loop (HITL) Job Application Copilot** for automating job discovery, semantic ranking, and tailored application drafting across four Indonesian job portals (JobStreet, Glints, LinkedIn Guest, and Kalibrr).
 
 Designed with a **zero-API-cost, hardware-aware architecture** that combines local CPU semantic filtering with a timeout-bounded LLM cascade router (Cloud Free-Tier APIs with automatic fallback to quantized local models on 4GB VRAM GPUs).
 
@@ -14,7 +14,7 @@ Designed with a **zero-API-cost, hardware-aware architecture** that combines loc
 
 ```mermaid
 flowchart TD
-    A[Playwright Persistent Session] -->|Scrape & Regex Filter| B[(SQLite + SHA-256 Dedup)]
+    A[Playwright Scraper<br/>4 Portals] -->|Filter & Extract| B[(SQLite + SHA-256 Dedup)]
     B -->|Filter NEW Jobs| C[CPU Semantic Ranker<br/>multilingual-e5-small]
     C -->|Top-K Relevant Jobs| D[Pydantic AI Cascade Router]
     D -->|Primary| E[Cloud Free-Tier LLMs]
@@ -22,7 +22,7 @@ flowchart TD
     E & F -->|Structured ApplicationKit| B
     B -->|Expose 6 Bounded MCP Tools| G[FastMCP Server]
     B -->|Visual Pipeline Tracker| H[Streamlit Dashboard]
-    G -->|HITL Form Prefill| A
+    G -->|Platform-Aware HITL| A
 ```
 
 ---
@@ -32,20 +32,20 @@ flowchart TD
 * **Pre-LLM Filtering Funnel:** Eliminates duplicate postings via deterministic `SHA-256` content hashing (`company | title | description[:500]`), excludes senior/managerial roles via regex rules in `src/browser/selectors.py`, and scores entry/mid-level listings locally on CPU using `intfloat/multilingual-e5-small` before invoking any generative model.
 * **Fact-Constrained Prompting & Schema Validation:** Enforces strict structured outputs (`ApplicationKit` via **Pydantic AI**) anchored to verified candidate facts in `data/profile_facts.json`, while wrapping untrusted external job descriptions inside `<job_description>` tags to resist prompt injection.
 * **Timeout-Bounded Cascade Router:** Caps each provider request at 25 seconds, skips unavailable endpoints (`503`/`429`) for the remainder of a batch run, and falls back to a quantized local `qwen2.5:3b` model via **Ollama** (`http://localhost:11434/v1`).
-* **Decoupled DOM Selectors:** Centralizes portal CSS/XPath locators in `src/browser/selectors.py` for rapid maintenance against portal UI changes.
-* **Human-in-the-Loop (HITL) Browser Safety:** Uses Chromium persistent browser profiles (`launch_persistent_context`) to preserve authenticated sessions without repeated login/CAPTCHA friction, auto-fills cover letters, and intentionally pauses before employer knockout questions and final submission.
+* **Multi-Source Extraction & Decoupled Selectors:** Combines authenticated Playwright sessions (JobStreet, Glints) with headless public endpoints and `schema.org` JSON-LD parsing (LinkedIn Guest, Kalibrr), centralizing all portal locators in `src/browser/selectors.py`.
+* **Platform-Aware Human-in-the-Loop (HITL) Safety:** Preserves authenticated sessions via `launch_persistent_context`, auto-fills cover letters on JobStreet, copies tailored cover letters to the system clipboard for LinkedIn/Kalibrr/Glints external flows, and always pauses before employer screening questions and final submission.
 
 ---
 
 ## Measured Benchmarks & Evaluation
 
-Measured locally on **AMD Ryzen 5 5600H (CPU), 16 GB RAM, NVIDIA RTX 3050 (4 GB VRAM)** across 104 deduplicated postings stored in SQLite (`11 PREPARED`, `64 RANKED`, `29 NEW`):
+Measured locally on **AMD Ryzen 5 5600H (CPU), 16 GB RAM, NVIDIA RTX 3050 (4 GB VRAM)** across deduplicated postings stored in SQLite:
 
 | Component / Test Suite | Workload | Measured Result |
 | :--- | :--- | :--- |
 | **CPU Semantic Ranker** (`multilingual-e5-small`) | Cold model load + cosine scoring on 29 `NEW` jobs | **30.54 s** total (~1.05 s/job incl. startup) |
 | **Grounding & Injection Eval** (`tests/eval_grounding.py`) | 5 structured cases (ID/EN roles, missing-skill honesty, prompt injection & system prompt exfiltration) | **5 / 5 passed (100%)** in 76.78 s (incl. 3 upstream `503`/25s timeout fallbacks) |
-| **Unit & MCP Handshake Suite** (`pytest`) | SHA-256 dedup, SQLite upsert, schema validation, `.gitignore` guard, and MCP `stdio` tool registration | **5 / 5 passed** in 16.49 s |
+| **Unit & MCP Handshake Suite** (`pytest`) | SHA-256 dedup, SQLite upsert, schema validation, multi-platform routing, `.gitignore` guard, and MCP `stdio` tool registration | **12 / 12 passed** in 21.44 s |
 | **API Cost** | Scraping, deduplication, semantic ranking, and free-tier / local fallback drafting | **$0.00** |
 
 ---
@@ -127,8 +127,8 @@ uv run playwright install chromium
 
 ## Usage
 
-### Step 1: Authenticate Portal Sessions Once
-Launch the persistent browser context and manually log in to your JobStreet and Glints accounts (cookies are saved locally in `data/browser_profile/`):
+### Step 1: Authenticate Portal Sessions Once *(Optional for LinkedIn & Kalibrr)*
+LinkedIn Guest and Kalibrr run headlessly without account login. To include JobStreet and Glints, launch the persistent browser context and log in once (cookies are saved locally in `data/browser_profile/`):
 
 ```bash
 uv run python -m src.browser.session login
@@ -136,7 +136,7 @@ uv run python -m src.browser.session login
 
 ### Step 2: Run the Discovery & Drafting Pipeline
 ```bash
-# 1. Scrape latest postings based on target_roles in profile_facts.json
+# 1. Scrape latest postings across all 4 portals based on target_roles in profile_facts.json
 uv run python -m src.browser.scraper
 
 # 2. Score all NEW jobs locally on CPU
@@ -151,7 +151,7 @@ uv run python -m src.intelligence.agent
   ```bash
   uv run streamlit run src/dashboard.py
   ```
-* **Open a prepared job (`job_id=24`) in browser with cover letter prefilled:**
+* **Open a prepared job (`job_id=24`) in browser (auto-fills JobStreet or copies cover letter to clipboard for LinkedIn/Kalibrr/Glints):**
   ```bash
   uv run python -m src.browser.prefill 24
   ```
@@ -180,10 +180,10 @@ Add the following entry to your MCP client configuration (VS Code GitHub Copilot
 #### Exposed MCP Tools
 | Tool | Description |
 | :--- | :--- |
-| `scrape_jobs` | Scrapes JobStreet & Glints postings by keyword into local SQLite (capped at 25/source). |
+| `scrape_jobs` | Scrapes JobStreet, Glints, LinkedIn, and Kalibrr postings (optional `platforms` filter, capped at 25/source). |
 | `rank_jobs` | Computes CPU semantic similarity scores for all `NEW` listings. |
 | `generate_application_kits` | Runs the Pydantic AI cascade router to draft cover letters & screening answers (capped at top 10). |
-| `list_jobs` | Lists stored jobs filtered by pipeline status (`NEW`, `RANKED`, `PREPARED`, `APPLIED`, `SKIPPED`). |
+| `list_jobs` | Lists stored jobs filtered by pipeline status (`NEW`, `RANKED`, `PREPARED`, `APPLIED`, `SKIPPED`) and optional `platform`. |
 | `get_job_kit` | Retrieves full job details, match reasoning, cover letter, and screening Q&A. |
 | `update_job_status` | Updates the tracking status of a job posting. |
 
@@ -203,7 +203,7 @@ uv run python -m tests.eval_grounding
 
 ## Limitations & Failure Modes
 
-* **Portal DOM Sensitivity:** JobStreet and Glints periodically update front-end attributes; if extraction yields zero cards despite visible listings, locators in `src/browser/selectors.py` require updating.
+* **Portal DOM & Rate-Limit Sensitivity:** JobStreet and Glints periodically update front-end attributes (requiring locator updates in `src/browser/selectors.py`), while LinkedIn's unauthenticated guest endpoint may rate-limit bursts of requests with HTTP `429`.
 * **Small Local Model Variance:** When all cloud providers are unavailable and the router falls back to `qwen2.5:3b`, occasional Indonesian/English code-switching or stricter schema retries may occur compared to larger cloud models.
 * **Manual Screening Questions:** Employer-specific knockout questions (e.g., radio buttons, custom dropdowns, or numeric salary inputs) are intentionally left for manual completion during the HITL checkpoint.
 

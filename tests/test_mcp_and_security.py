@@ -27,6 +27,10 @@ async def test_mcp_stdio_tools_registered():
             }
             assert expected_tools.issubset(tool_names)
 
+            tools_by_name = {t.name: t for t in tools_result.tools}
+            assert "platforms" in tools_by_name["scrape_jobs"].input_schema.get("properties", {})
+            assert "platform" in tools_by_name["list_jobs"].input_schema.get("properties", {})
+
 
 def test_sensitive_paths_ignored_by_git():
     gitignore = Path(".gitignore").read_text(encoding="utf-8")

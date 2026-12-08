@@ -15,6 +15,26 @@ GLINTS = {
     "details": "main",
 }
 
+LINKEDIN_GUEST = {
+    "search_url": "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search",
+    "detail_url": "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}",
+    "card": "div.base-card",
+    "link": "a.base-card__full-link",
+    "title": "h3.base-search-card__title",
+    "company": "h4.base-search-card__subtitle",
+    "location": "span.job-search-card__location",
+    "description": "div.show-more-less-html__markup",
+}
+
+KALIBRR = {
+    "search_url": "https://www.kalibrr.com/id-ID/job-board/te/{slug}/1",
+    "job_link": "a[href*='/c/'][href*='/jobs/']",
+    "ld_json": "script[type='application/ld+json']",
+    "title": "h1",
+    "company": "a[href*='/c/']:not([href*='/jobs/']), h2",
+    "details": "div[itemprop='description'], main",
+}
+
 EXCLUDED_TITLE_PATTERNS = (
     r"\bsenior\b",
     r"\bsr\.?\b",

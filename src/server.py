@@ -14,11 +14,28 @@ mcp = FastMCP("job-copilot-mcp")
 async def scrape_jobs(
     keywords: list[str] | None = None,
     max_per_source: int = 10,
+    platforms: list[str] | None = None,
 ) -> str:
-    """Mengambil lowongan terbaru dari JobStreet dan Glints ke database SQLite lokal (maks 25 per sumber)."""
+    """Mengambil lowongan terbaru dari JobStreet, Glints, LinkedIn, atau Kalibrr ke database SQLite lokal (maks 25 per sumber)."""
     safe_max = min(max(1, max_per_source), 25)
-    await run_scrape(keywords=keywords, max_per_source=safe_max)
-    return f"Scraping selesai (max {safe_max}/sumber) untuk keywords: {keywords or 'default dari profil'}."
+    try:
+        added = await run_scrape(
+            keywords=keywords,
+            max_per_source=safe_max,
+            platforms=platforms,
+        )
+    except ValueError as e:
+        return str(e)
+
+    active_sources = (
+        ", ".join(platforms)
+        if platforms
+        else "jobstreet, glints, linkedin, kalibrr"
+    )
+    return (
+        f"Scraping selesai ({added} lowongan baru, max {safe_max}/sumber) "
+        f"dari [{active_sources}] untuk keywords: {keywords or 'default dari profil'}."
+    )
 
 
 @mcp.tool()
@@ -37,8 +54,12 @@ async def generate_application_kits(top_k: int = 3) -> str:
 
 
 @mcp.tool()
-def list_jobs(status: str = "PREPARED", limit: int = 10) -> str:
-    """Melihat daftar lowongan berdasarkan status (NEW, RANKED, PREPARED, APPLIED, SKIPPED)."""
+def list_jobs(
+    status: str = "PREPARED",
+    limit: int = 10,
+    platform: str | None = None,
+) -> str:
+    """Melihat daftar lowongan berdasarkan status (NEW, RANKED, PREPARED, APPLIED, SKIPPED) dan opsional filter platform."""
     allowed = {"NEW", "RANKED", "PREPARED", "APPLIED", "SKIPPED"}
     status_upper = status.upper()
     if status_upper not in allowed:
@@ -47,16 +68,28 @@ def list_jobs(status: str = "PREPARED", limit: int = 10) -> str:
     safe_limit = min(max(1, limit), 50)
     init_db()
     with get_connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT id, semantic_score, platform, title, company, location, status, url
-            FROM jobs
-            WHERE status = ?
-            ORDER BY semantic_score DESC
-            LIMIT ?
-            """,
-            (status_upper, safe_limit),
-        ).fetchall()
+        if platform and platform.strip():
+            rows = conn.execute(
+                """
+                SELECT id, semantic_score, platform, title, company, location, status, url
+                FROM jobs
+                WHERE status = ? AND LOWER(platform) = ?
+                ORDER BY semantic_score DESC
+                LIMIT ?
+                """,
+                (status_upper, platform.strip().lower(), safe_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, semantic_score, platform, title, company, location, status, url
+                FROM jobs
+                WHERE status = ?
+                ORDER BY semantic_score DESC
+                LIMIT ?
+                """,
+                (status_upper, safe_limit),
+            ).fetchall()
 
     if not rows:
         return f"Tidak ada lowongan dengan status {status_upper}."
