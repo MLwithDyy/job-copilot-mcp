@@ -4,9 +4,10 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent
+from pydantic_ai import Agent, PromptedOutput
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.settings import ModelSettings
 from dotenv import load_dotenv
 
 from src.storage.db import get_connection
@@ -43,23 +44,19 @@ def get_available_models() -> list[tuple[str, object]]:
             ("google:gemini-3.1-flash-lite", "google:gemini-3.1-flash-lite"),
         ])
     if os.getenv("GROQ_API_KEY"):
-        models.append(("groq:qwen/qwen3.8-27b", "groq:qwen/qwen3.8-27b"))
+        models.extend([
+            ("groq:llama-3.3-70b-versatile", "groq:llama-3.3-70b-versatile"),
+            ("groq:qwen/qwen3.8-27b", "groq:qwen/qwen3.8-27b"),
+            ("groq:openai/gpt-oss-20b", "groq:openai/gpt-oss-20b"),
+            ("groq:llama-3.1-8b-instant", "groq:llama-3.1-8b-instant"),
+        ])
 
-    if kira_key := os.getenv("KIRA_API_KEY"):
-        kira_model = OpenAIChatModel(
-            model_name="deepseek-v4.1-flash-1017-free",
-            provider=OpenAIProvider(
-                base_url="https://kiraai.vn/api/v1",
-                api_key=kira_key,
-            ),
-        )
-        models.append(("Kira AI (deepseek-v4.1-flash-1017-free)", kira_model))
-
+    ollama_tag = os.getenv("OLLAMA_MODEL", "qwen2.5:3b").strip() or "qwen2.5:3b"
     ollama_model = OpenAIChatModel(
-        model_name="qwen2.5:3b",
+        model_name=ollama_tag,
         provider=OpenAIProvider(base_url="http://localhost:11434/v1", api_key="ollama"),
     )
-    models.append(("Ollama Local (qwen2.5:3b)", ollama_model))
+    models.append((f"Ollama Local ({ollama_tag})", ollama_model))
     return models
 
 
@@ -74,6 +71,21 @@ ATURAN KETAT:
 """
 
 
+def _build_agent(provider_name: str, model: object) -> Agent[None, ApplicationKit]:
+    is_local = provider_name.startswith("Ollama")
+    output_spec = PromptedOutput(ApplicationKit) if is_local else ApplicationKit
+    return Agent(
+        model,
+        output_type=output_spec,
+        system_prompt=SYSTEM_PROMPT,
+        retries=3 if is_local else 2,
+        model_settings=ModelSettings(
+            max_tokens=1500,
+            temperature=0.2,
+        ),
+    )
+
+
 async def generate_kit_with_fallback(
     profile_json: str, job: dict, skipped_models: set[str] | None = None
 ) -> ApplicationKit:
@@ -84,7 +96,7 @@ async def generate_kit_with_fallback(
         f"Posisi: {job['title']}\n"
         f"Perusahaan: {job['company']}\n"
         f"Lokasi: {job['location']}\n"
-        f"<job_description>\n{job['description'][:4000]}\n</job_description>"
+        f"<job_description>\n{job['description'][:2500]}\n</job_description>"
     )
 
     last_err = None
@@ -92,14 +104,14 @@ async def generate_kit_with_fallback(
         if provider_name in skipped_models:
             continue
 
+        req_timeout = 120.0 if provider_name.startswith("Ollama") else 40.0
         try:
             print(f"  -> Mencoba {provider_name} untuk [{job['id']}] {job['title']}...")
-            agent = Agent(model, output_type=ApplicationKit, system_prompt=SYSTEM_PROMPT)
-            result = await asyncio.wait_for(agent.run(prompt), timeout=25.0)
+            agent = _build_agent(provider_name, model)
+            result = await asyncio.wait_for(agent.run(prompt), timeout=req_timeout)
             return result.output
         except TimeoutError as e:
-            print(f"  [!] {provider_name} timeout (>25s), lanjut fallback...")
-            skipped_models.add(provider_name)
+            print(f"  [!] {provider_name} timeout (>{int(req_timeout)}s), lanjut fallback...")
             last_err = e
         except Exception as e:
             print(f"  [!] {provider_name} gagal ({type(e).__name__}): {e}")
@@ -107,7 +119,7 @@ async def generate_kit_with_fallback(
                 skipped_models.add(provider_name)
             last_err = e
 
-    raise RuntimeError(f"Semua provider LLM gagal: {last_err}")
+    raise RuntimeError(f"Semua provider LLM gagal: {type(last_err).__name__}: {last_err}")
 
 
 async def prepare_top_jobs(top_k: int = 5) -> None:

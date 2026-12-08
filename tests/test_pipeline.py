@@ -6,8 +6,8 @@ from src.storage import db
 
 
 def test_compute_job_hash_deterministic():
-    h1 = db.compute_job_hash("PT AI", "ML Engineer", "Build RAG pipelines")
-    h2 = db.compute_job_hash(" pt ai ", "ML ENGINEER", "build rag pipelines")
+    h1 = db.compute_job_hash("PT AI", "ML Engineer", "Build RAG pipelines\nOnline kemarin")
+    h2 = db.compute_job_hash(" pt ai ", "ML ENGINEER", "build rag pipelines\nOnline 3 jam yang lalu")
     assert h1 == h2
 
 
@@ -16,22 +16,25 @@ def test_upsert_deduplication(tmp_path):
     with patch.object(db, "DB_PATH", temp_db):
         db.init_db()
         id1, is_new1 = db.upsert_job(
-            platform="jobstreet",
+            platform="glints",
             title="AI Engineer",
-            company="Tech Corp",
-            url="https://example.com/1",
-            description="Python PyTorch MCP",
+            company="Unknown",
+            url="local://glints/jobs/ai-engineer/12345678-aaaa-bbbb-cccc-1234567890ab/",
+            description="Python PyTorch MCP\nOnline kemarin",
         )
         id2, is_new2 = db.upsert_job(
-            platform="jobstreet",
+            platform="glints",
             title="AI Engineer",
-            company="Tech Corp",
-            url="https://example.com/1",
-            description="Python PyTorch MCP",
+            company="PT Tech Corp",
+            url="local://glints/jobs/ai-engineer/12345678-aaaa-bbbb-cccc-1234567890ab?utm_source=search",
+            description="Different header text\nOnline 2 jam yang lalu",
         )
         assert is_new1 is True
         assert is_new2 is False
         assert id1 == id2
+        with db.get_connection() as conn:
+            row = conn.execute("SELECT company FROM jobs WHERE id = ?", (id1,)).fetchone()
+            assert row["company"] == "PT Tech Corp"
 
 
 def test_application_kit_schema():
@@ -42,6 +45,7 @@ def test_application_kit_schema():
         screening_answers={"expected_salary": "Negosiasi"},
     )
     assert len(kit.key_requirements) == 3
+
 
 def test_ollama_fallback_without_openai_key(monkeypatch):
     from src.intelligence.agent import get_available_models
@@ -83,7 +87,7 @@ def test_parse_kalibrr_ld_json():
 
     ld_payload = json.dumps(
         {
-            "@type": "JobPosting",
+            "@type": ["JobPosting"],
             "title": "AI & Automation Support Engineer",
             "hiringOrganization": {"@type": "Organization", "name": "ATI Business Group"},
             "jobLocation": {
@@ -104,6 +108,15 @@ def test_parse_kalibrr_ld_json():
     assert parsed["external_id"] == "256789"
     assert "Build AI workflows" in parsed["description"]
     assert "and Python tools." in parsed["description"]
+
+
+def test_kalibrr_and_company_name_normalization():
+    from src.browser import scraper
+
+    desc = "Data Analyst Leader \u2022\nPT Pantja Artha Niaga\n\u2022\nJakarta Pusat, Indonesia"
+    assert scraper._extract_kalibrr_company_from_text(desc, "Data Analyst Leader") == "PT Pantja Artha Niaga"
+    assert scraper.normalize_company_name("Pt Satkomindo Mediyasa") == "PT Satkomindo Mediyasa"
+    assert scraper._format_slug_company("pt-adicipta-inovasi-teknologi") == "PT Adicipta Inovasi Teknologi"
 
 
 @pytest.mark.asyncio

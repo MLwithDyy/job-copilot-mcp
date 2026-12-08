@@ -9,12 +9,23 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from src.storage.db import get_connection, init_db
+from src.storage.db import deduplicate_and_repair_jobs, get_connection, init_db
 
 st.set_page_config(page_title="Job Copilot MCP Tracker", layout="wide")
 init_db()
 
-st.title("Job Copilot MCP — Application Pipeline")
+header_left, header_right = st.columns([4, 1])
+with header_left:
+    st.title("Job Copilot MCP — Application Pipeline")
+with header_right:
+    st.write("")
+    if st.button("Bersihkan Duplikat", use_container_width=True):
+        stats = deduplicate_and_repair_jobs()
+        st.toast(
+            f"Selesai: {stats['removed_dups']} duplikat & {stats['removed_junk']} halaman non-loker dihapus, "
+            f"{stats['repaired_companies']} nama company diperbaiki."
+        )
+        st.rerun()
 
 with get_connection() as conn:
     df = pd.read_sql_query(

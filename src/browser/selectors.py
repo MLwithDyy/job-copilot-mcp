@@ -1,7 +1,8 @@
 JOBSTREET = {
     "card": "article[data-card-type='JobCard']",
     "title": "a[data-automation='jobTitle']",
-    "company": "a[data-automation='jobCompany']",
+    "company": "a[data-automation='jobCompany'], span[data-automation='jobCompany'], [data-automation='advertiser-name']",
+    "detail_company": "[data-automation='advertiser-name'], span[data-automation='jobCompany'], a[data-automation='jobCompany']",
     "details": "div[data-automation='jobAdDetails']",
     "location": "span[data-automation='job-detail-location']",
     "apply_btn": "a[data-automation='job-detail-apply'], button:has-text('Lamar'), button:has-text('Apply')",
@@ -11,7 +12,7 @@ JOBSTREET = {
 GLINTS = {
     "job_link": "a[href*='/id/opportunities/jobs/']",
     "title": "h1",
-    "company": "a[href*='/id/companies/']",
+    "company": "main a[href*='/id/companies/'], a[href*='/id/companies/']",
     "details": "main",
 }
 
@@ -31,7 +32,7 @@ KALIBRR = {
     "job_link": "a[href*='/c/'][href*='/jobs/']",
     "ld_json": "script[type='application/ld+json']",
     "title": "h1",
-    "company": "a[href*='/c/']:not([href*='/jobs/']), h2",
+    "company": "h2 a[href*='/c/'], [itemprop='hiringOrganization'] [itemprop='name'], main a[href*='/c/']:not([href*='/jobs/'])",
     "details": "div[itemprop='description'], main",
 }
 

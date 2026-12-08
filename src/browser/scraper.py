@@ -165,6 +165,44 @@ async def scrape_linkedin_guest(
     return new_count
 
 
+_COMPANY_ACRONYMS = {"pt", "cv", "tbk", "it", "ai", "ml", "ntt", "bfi", "id", "isg", "bca", "bri", "bni"}
+
+
+def normalize_company_name(raw: str) -> str:
+    name = re.sub(r"\s+", " ", (raw or "")).strip()
+    if not name:
+        return "Unknown"
+    name = re.sub(r"^Pt\.?\s+", lambda m: "PT. " if "." in m.group(0) else "PT ", name)
+    name = re.sub(r"^Cv\.?\s+", lambda m: "CV. " if "." in m.group(0) else "CV ", name)
+    return name
+
+
+def _format_slug_company(slug: str) -> str:
+    words = [w for w in re.split(r"[-_]+", (slug or "").strip()) if w]
+    if not words:
+        return "Unknown"
+    formatted = [
+        w.upper() if w.lower() in _COMPANY_ACRONYMS else w.capitalize()
+        for w in words
+    ]
+    return " ".join(formatted)
+
+
+def _extract_kalibrr_company_from_text(description: str, title: str) -> str:
+    lines = [
+        re.sub(r"[\s•\u2022\ufffd]+$", "", line).strip()
+        for line in (description or "").splitlines()
+    ]
+    lines = [line for line in lines if line and line not in ("•", "\u2022", "\ufffd")]
+    if len(lines) >= 2:
+        first = lines[0].lower()
+        second = lines[1]
+        if title and title.strip().lower() in first and len(second) <= 100:
+            if not re.search(r"(indonesia|jakarta|bandung|tangerang|surabaya|penuh waktu|kontrak)", second, re.I):
+                return normalize_company_name(second)
+    return ""
+
+
 async def scrape_jobstreet(page: Page, keyword: str, max_jobs: int = 15) -> int:
     slug = keyword.lower().replace(" ", "-")
     url = f"https://id.jobstreet.com/id/{slug}-jobs"
@@ -190,17 +228,29 @@ async def scrape_jobstreet(page: Page, keyword: str, max_jobs: int = 15) -> int:
             company = (
                 (await company_el.inner_text()).strip()
                 if await company_el.count() > 0
-                else "Unknown"
+                else ""
             )
+            card_text = await card.inner_text()
             href = await title_el.get_attribute("href") or ""
             job_url = (
                 f"https://id.jobstreet.com{href.split('?')[0]}"
                 if href.startswith("/")
-                else href
+                else href.split("?")[0]
             )
+            id_match = re.search(r"/job/(\d+)", job_url)
+            external_id = id_match.group(1) if id_match else ""
 
             await title_el.click()
             await human_delay(1.5, 2.5)
+
+            if not company or company == "Unknown":
+                detail_comp_el = page.locator(JOBSTREET["detail_company"]).first
+                if await detail_comp_el.count() > 0:
+                    company = (await detail_comp_el.inner_text()).strip()
+            if not company or company == "Unknown":
+                if re.search(r"perusahaan dirahasiakan|confidential", card_text, re.I):
+                    company = "Perusahaan Dirahasiakan"
+            company = normalize_company_name(company)
 
             desc_el = page.locator(JOBSTREET["details"]).first
             description = await desc_el.inner_text() if await desc_el.count() > 0 else ""
@@ -213,6 +263,7 @@ async def scrape_jobstreet(page: Page, keyword: str, max_jobs: int = 15) -> int:
             if description:
                 _, is_new = upsert_job(
                     platform="jobstreet",
+                    external_id=external_id,
                     title=title,
                     company=company,
                     url=job_url,
@@ -243,14 +294,20 @@ async def scrape_glints(page: Page, keyword: str, max_jobs: int = 15) -> int:
 
     for i in range(total_links):
         href = await links.nth(i).get_attribute("href")
-        if href and "/explore" not in href:
-            full_url = (
-                f"https://glints.com{href.split('?')[0]}"
-                if href.startswith("/")
-                else href.split("?")[0]
-            )
-            if full_url not in seen_urls:
-                seen_urls.append(full_url)
+        if not href:
+            continue
+        clean_href = href.split("?")[0].rstrip("/")
+        if "/explore" in clean_href or "/recommended" in clean_href:
+            continue
+        if not re.search(r"/id/opportunities/jobs/[^/]+/[0-9a-f-]{8,}$", clean_href, re.I):
+            continue
+        full_url = (
+            f"https://glints.com{clean_href}"
+            if clean_href.startswith("/")
+            else clean_href
+        )
+        if full_url not in seen_urls:
+            seen_urls.append(full_url)
         if len(seen_urls) >= max_jobs:
             break
 
@@ -264,17 +321,23 @@ async def scrape_glints(page: Page, keyword: str, max_jobs: int = 15) -> int:
             if not is_entry_or_mid_friendly(title):
                 print(f"  [-] Skip senior role: {title}")
                 continue
+            if re.search(r"direkomendasikan untuk kamu|recommended for you", title, re.I):
+                continue
 
             company_el = page.locator(GLINTS["company"]).first
-            company = (
+            raw_company = (
                 (await company_el.inner_text()).strip()
                 if await company_el.count() > 0
-                else "Unknown"
+                else ""
             )
+            company = normalize_company_name(raw_company)
             description = await page.locator(GLINTS["details"]).first.inner_text()
+            ext_match = re.search(r"/([0-9a-f-]{8,})$", job_url, re.I)
+            external_id = ext_match.group(1) if ext_match else ""
 
             _, is_new = upsert_job(
                 platform="glints",
+                external_id=external_id,
                 title=title,
                 company=company,
                 url=job_url,
@@ -298,6 +361,14 @@ def _clean_html_text(raw_html: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def _is_job_posting_type(item_type: object) -> bool:
+    if isinstance(item_type, str):
+        return item_type == "JobPosting"
+    if isinstance(item_type, list):
+        return "JobPosting" in item_type
+    return False
+
+
 def _parse_kalibrr_ld_json(raw_scripts: list[str]) -> dict[str, str]:
     for raw in raw_scripts:
         try:
@@ -310,7 +381,7 @@ def _parse_kalibrr_ld_json(raw_scripts: list[str]) -> dict[str, str]:
             candidates.extend(payload["@graph"])
 
         for item in candidates:
-            if not isinstance(item, dict) or item.get("@type") != "JobPosting":
+            if not isinstance(item, dict) or not _is_job_posting_type(item.get("@type")):
                 continue
 
             org = item.get("hiringOrganization")
@@ -344,7 +415,7 @@ def _parse_kalibrr_ld_json(raw_scripts: list[str]) -> dict[str, str]:
 
             return {
                 "title": str(item.get("title", "")).strip(),
-                "company": company,
+                "company": normalize_company_name(company) if company else "",
                 "location": location,
                 "description": _clean_html_text(str(item.get("description", ""))),
                 "external_id": external_id,
@@ -400,19 +471,6 @@ async def scrape_kalibrr(page: Page, keyword: str, max_jobs: int = 15) -> int:
                 print(f"  [-] Skip senior role: {title}")
                 continue
 
-            company = parsed.get("company", "").strip()
-            if not company:
-                comp_el = page.locator(KALIBRR["company"]).first
-                if await comp_el.count() > 0:
-                    company = (await comp_el.inner_text()).strip()
-            if not company:
-                slug_match = re.search(r"/c/([^/]+)/jobs/", job_url)
-                company = (
-                    slug_match.group(1).replace("-", " ").title()
-                    if slug_match
-                    else "Unknown"
-                )
-
             description = parsed.get("description")
             if not description:
                 det_el = page.locator(KALIBRR["details"]).first
@@ -421,6 +479,22 @@ async def scrape_kalibrr(page: Page, keyword: str, max_jobs: int = 15) -> int:
                     if await det_el.count() > 0
                     else ""
                 )
+
+            company = parsed.get("company", "").strip()
+            if not company:
+                comp_el = page.locator(KALIBRR["company"]).first
+                if await comp_el.count() > 0:
+                    company = (await comp_el.inner_text()).strip()
+            if not company:
+                company = _extract_kalibrr_company_from_text(description, title)
+            if not company:
+                slug_match = re.search(r"/c/([^/]+)/jobs/", job_url)
+                company = (
+                    _format_slug_company(slug_match.group(1))
+                    if slug_match
+                    else "Unknown"
+                )
+            company = normalize_company_name(company)
 
             id_match = re.search(r"/jobs/(\d+)", job_url)
             external_id = parsed.get("external_id") or (
